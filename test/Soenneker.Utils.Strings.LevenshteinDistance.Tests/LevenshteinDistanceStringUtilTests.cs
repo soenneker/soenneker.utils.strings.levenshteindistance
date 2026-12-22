@@ -13,6 +13,57 @@ public class LevenshteinDistanceStringUtilTests : HostedUnitTest
     }
 
     [Test]
+    public void Substitutions_ignore_unchanged_characters_and_handle_mask_collisions()
+    {
+        string shared = new string('a', 1000) + "xy";
+        string left = "ab" + shared + "ba";
+        string right = "xy" + shared + "yx";
+        LevenshteinDistanceStringUtil.ComputeDistance(left, right).Should().Be(4);
+        LevenshteinDistanceStringUtil.ComputeDistance(right, left).Should().Be(4);
+        LevenshteinDistanceStringUtil.ComputeDistance("a" + shared + "b", "\u00e1" + shared + "\u00e2").Should().Be(2);
+
+        string shifted = "b" + shared + "a";
+        LevenshteinDistanceStringUtil.ComputeDistance("a" + shifted, shifted + "a").Should().Be(2);
+    }
+
+    [Test]
+    [Arguments(63)]
+    [Arguments(64)]
+    [Arguments(65)]
+    [Arguments(127)]
+    [Arguments(128)]
+    [Arguments(129)]
+    public void Mixed_substitutions_cross_the_search_limit(int count)
+    {
+        char[] original = new string('x', 4096).ToCharArray();
+        char[] edited = (char[])original.Clone();
+        for (int i = 0; i < count; i++)
+        {
+            int index = i * (original.Length - 1) / (count - 1);
+            original[index] = i % 2 == 0 ? 'a' : 'b';
+            edited[index] = i % 2 == 0 ? 'b' : 'a';
+        }
+
+        // Periodic inputs may admit a cheaper shift than replacing every differing character.
+        string first = new string(original);
+        string second = new string(edited);
+        LevenshteinDistanceStringUtil.ComputeDistance(first, second).Should().Be(ReferenceDistance(first, second));
+    }
+
+    [Test]
+    public void Unequal_repeated_inputs_count_only_available_matches()
+    {
+        string uniform = new string('a', 300);
+        string longer = "b" + new string('a', 350) + "c";
+        LevenshteinDistanceStringUtil.ComputeDistance(uniform, longer).Should().Be(52);
+        LevenshteinDistanceStringUtil.ComputeDistance(longer, uniform).Should().Be(52);
+        string mixed = "b" + new string('a', 120) + new string('d', 240);
+        LevenshteinDistanceStringUtil.ComputeDistance(new string('a', 400), mixed).Should().Be(280);
+        LevenshteinDistanceStringUtil.ComputeDistance(uniform, mixed).Should().Be(241);
+        LevenshteinDistanceStringUtil.ComputeDistance(mixed, uniform).Should().Be(241);
+    }
+
+    [Test]
     [Arguments(2)]
     [Arguments(7)]
     [Arguments(8)]
@@ -81,23 +132,7 @@ public class LevenshteinDistanceStringUtilTests : HostedUnitTest
 
             string first = "!" + Make() + "?";
             string second = Make();
-            var row = new int[length + 1];
-            for (int j = 1; j <= length; j++)
-                row[j] = j;
-
-            foreach (char c in first)
-            {
-                int diagonal = row[0];
-                row[0]++;
-                for (int j = 1; j <= length; j++)
-                {
-                    int above = row[j];
-                    row[j] = c == second[j - 1] ? diagonal : 1 + System.Math.Min(diagonal, System.Math.Min(above, row[j - 1]));
-                    diagonal = above;
-                }
-            }
-
-            LevenshteinDistanceStringUtil.ComputeDistance(first, second).Should().Be(row[^1]);
+            LevenshteinDistanceStringUtil.ComputeDistance(first, second).Should().Be(ReferenceDistance(first, second));
         }
     }
 
@@ -153,5 +188,26 @@ public class LevenshteinDistanceStringUtilTests : HostedUnitTest
 
         similarityScore.Should().BeApproximately(expectedScore, 0.001);
     }
-}
 
+    private static int ReferenceDistance(string first, string second)
+    {
+        int length = second.Length;
+        var row = new int[length + 1];
+        for (int j = 1; j <= length; j++)
+            row[j] = j;
+
+        foreach (char c in first)
+        {
+            int diagonal = row[0];
+            row[0]++;
+            for (int j = 1; j <= length; j++)
+            {
+                int above = row[j];
+                row[j] = c == second[j - 1] ? diagonal : 1 + System.Math.Min(diagonal, System.Math.Min(above, row[j - 1]));
+                diagonal = above;
+            }
+        }
+
+        return row[^1];
+    }
+}
