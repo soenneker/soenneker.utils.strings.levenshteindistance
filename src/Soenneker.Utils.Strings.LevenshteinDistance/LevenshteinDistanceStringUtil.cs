@@ -5,6 +5,7 @@ using System.Buffers;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using System.Runtime.Intrinsics;
+using Soenneker.Extensions.Spans.Readonly.Chars;
 
 namespace Soenneker.Utils.Strings.LevenshteinDistance;
 
@@ -68,7 +69,7 @@ public static class LevenshteinDistanceStringUtil
             if (rows.Length == columns.Length && rows.Length >= 8 && rows[1..].SequenceEqual(columns[1..]))
                 return 1;
 
-            int suffix = CommonSuffix(rows, columns);
+            int suffix = rows.CommonSuffixLength(columns);
             rows = rows[..^suffix];
             columns = columns[..^suffix];
         }
@@ -90,7 +91,7 @@ public static class LevenshteinDistanceStringUtil
         if (columns.Length == 1)
             return rows.Length - (rows.Contains(columns[0]) ? 1 : 0);
 
-        if (columns.Length > 128 && rows.Length > columns.Length && IsSubsequence(rows, columns))
+        if (columns.Length > 128 && rows.Length > columns.Length && rows.ContainsSubsequence(columns))
             return rows.Length - columns.Length;
 
         if (columns.Length <= 3 && rows.Length <= 16)
@@ -469,36 +470,6 @@ public static class LevenshteinDistanceStringUtil
         return distance;
     }
 
-    // Greedily consume matching runs. A hit beyond the remaining length difference
-    // would leave too few characters for the rest of the pattern.
-    private static bool IsSubsequence(ReadOnlySpan<char> text, ReadOnlySpan<char> pattern)
-    {
-        for (int attempt = 0; attempt < 4 && !pattern.IsEmpty; attempt++)
-        {
-            int skip = text[..(text.Length - pattern.Length + 1)].IndexOf(pattern[0]);
-            if (skip < 0)
-                return false;
-
-            text = text[(skip + 1)..];
-            pattern = pattern[1..];
-            int run = text.CommonPrefixLength(pattern);
-            text = text[run..];
-            pattern = pattern[run..];
-        }
-        // For many small gaps a simple scan costs less than repeated vector searches.
-        int matched = 0;
-        int slack = text.Length - pattern.Length;
-        for (int i = 0; matched < pattern.Length; i++)
-        {
-            if (text[i] == pattern[matched])
-                matched++;
-            else if (--slack < 0)
-                return false;
-        }
-
-        return true;
-    }
-
     private static int SymbolSlot(char value, ReadOnlySpan<int> symbols)
     {
         // Store value + 1 so NUL stays distinct from an empty slot.
@@ -527,55 +498,6 @@ public static class LevenshteinDistanceStringUtil
         }
 
         return count;
-    }
-
-    private static int CommonSuffix(ReadOnlySpan<char> left, ReadOnlySpan<char> right)
-    {
-        int length = Math.Min(left.Length, right.Length);
-        int matched = 0;
-        if (Vector512.IsHardwareAccelerated)
-        {
-            while (length - matched >= 32)
-            {
-                var a = Vector512.Create(MemoryMarshal.Cast<char, ushort>(left[^(matched + 32)..]));
-                var b = Vector512.Create(MemoryMarshal.Cast<char, ushort>(right[^(matched + 32)..]));
-                uint different = ~(uint)Vector512.Equals(a, b).ExtractMostSignificantBits();
-                if (different != 0)
-                    return matched + BitOperations.LeadingZeroCount(different);
-
-                matched += 32;
-            }
-        }
-
-        if (Vector256.IsHardwareAccelerated)
-        {
-            while (length - matched >= 16)
-            {
-                var a = Vector256.Create(MemoryMarshal.Cast<char, ushort>(left[^(matched + 16)..]));
-                var b = Vector256.Create(MemoryMarshal.Cast<char, ushort>(right[^(matched + 16)..]));
-                uint different = Vector256.Equals(a, b).ExtractMostSignificantBits() ^ 0xffffu;
-                if (different != 0)
-                    return matched + BitOperations.LeadingZeroCount(different) - 16;
-
-                matched += 16;
-            }
-        }
-
-        if (Vector128.IsHardwareAccelerated && length - matched >= 8)
-        {
-            var a = Vector128.Create(MemoryMarshal.Cast<char, ushort>(left[^(matched + 8)..]));
-            var b = Vector128.Create(MemoryMarshal.Cast<char, ushort>(right[^(matched + 8)..]));
-            uint different = Vector128.Equals(a, b).ExtractMostSignificantBits() ^ 0xffu;
-            if (different != 0)
-                return matched + BitOperations.LeadingZeroCount(different) - 24;
-
-            matched += 8;
-        }
-
-        while (matched < length && left[^(matched + 1)] == right[^(matched + 1)])
-            matched++;
-
-        return matched;
     }
 
     private static ulong MatchBlock(ReadOnlySpan<char> pattern, ReadOnlySpan<char> tail, int block, char character)
